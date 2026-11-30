@@ -7,7 +7,7 @@ const pool = mysql.createPool({
     password: process.env.JOURNAL_DB_PASSWORD || "",
     database: process.env.JOURNAL_DB_NAME || "asfi_journal",
     waitForConnections: true,
-    connectionLimit: 20,               // Increased for higher concurrency
+    connectionLimit: 8,               // Increased for higher concurrency
     queueLimit: 0,
     enableKeepAlive: true,
     keepAliveInitialDelay: 0,

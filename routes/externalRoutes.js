@@ -12,7 +12,13 @@ const router = express.Router()
 
 
 router.get("/article-data", async (req, res) => {
+    // 1. Declare the connection variable outside the try block
+    let connection;
+    
     try {
+        // 2. Grab ONE connection from the pool for this entire request
+        connection = await db.getConnection();
+
         const { buffer } = req.query;
         
         // Validate buffer parameter
@@ -23,8 +29,8 @@ router.get("/article-data", async (req, res) => {
             });
         }
 
-        // Fetch article data from journals table
-        const [articleData] = await db.query(
+        // 3. Use connection.query() instead of db.query()
+        const [articleData] = await connection.query(
             `SELECT 
                 id, 
                 article_type, 
@@ -80,7 +86,7 @@ router.get("/article-data", async (req, res) => {
         const article = articleData[0];
 
         // Fetch authors for this article
-        const [authors] = await db.query(
+        const [authors] = await connection.query(
             `SELECT authors_fullname, article_id, id 
              FROM authors 
              WHERE article_id = ? 
@@ -92,9 +98,9 @@ router.get("/article-data", async (req, res) => {
         const authorsList = authors.map(author => author.authors_fullname);
         const authorsTop = authorsList.join(", ");
         
-        // Find corresponding author (if any)
-        const correspondingAuthor = authorsList[0];
-        const correspondingEmail = correspondingAuthor?.authors_fullname || article.corresponding_authors_email;
+        // Find corresponding author (Fix: authorsList contains strings, not objects)
+        const correspondingAuthorName = authorsList.length > 0 ? authorsList[0] : null;
+        const correspondingEmail = article.corresponding_authors_email || null;
 
         // Format dates for display
         const formatDate = (date) => {
@@ -124,7 +130,7 @@ router.get("/article-data", async (req, res) => {
                 authorsList: authorsList,
                 authorsTop: authorsTop,
                 correspondingEmail: correspondingEmail,
-                correspondingAuthor: correspondingAuthor?.authors_fullname || null,
+                correspondingAuthor: correspondingAuthorName,
                 
                 // Content
                 abstract: article.unstructured_abstract || {
@@ -138,13 +144,13 @@ router.get("/article-data", async (req, res) => {
                 
                 // Files
                 manuscriptFile: article.manuscript_file,
-                pdfUrl: article.is_old_publication === "yes"? `https://asfirj.org/useruploads/manuscripts/${article.manuscript_file}` : `${req.protocol}://${req.get('host')}/useruploads/manuscripts/${article.manuscript_file}`,
+                pdfUrl: article.is_old_publication === "yes" ? `https://asfirj.org/useruploads/manuscripts/${article.manuscript_file}` : `${req.protocol}://${req.get('host')}/useruploads/manuscripts/${article.manuscript_file}`,
                 coverLetter: article.cover_letter,
                 figures: article.figures,
                 tables: article.manuscript_tables,
                 supplementaryMaterials: article.supplimentary_materials,
                 graphicAbstract: article.graphic_abstract,
-                manuscriptPhoto: article.is_old_publication === "yes"? `https://asfirj.org/useruploads/article_images/${article.manuscriptPhoto}` : `${req.protocol}://${req.get('host')}/useruploads/article_images/${article.manuscriptPhoto}`,
+                manuscriptPhoto: article.is_old_publication === "yes" ? `https://asfirj.org/useruploads/article_images/${article.manuscriptPhoto}` : `${req.protocol}://${req.get('host')}/useruploads/article_images/${article.manuscriptPhoto}`,
                 
                 // Publication info
                 issueNumber: article.issues_number,
@@ -167,7 +173,8 @@ router.get("/article-data", async (req, res) => {
                 downloads: article.downloads_count || 0,
             }
         };
-            const clientIp = getClientIp(req);
+
+        const clientIp = getClientIp(req);
         
         // Log the IP for debugging
         LogAction(`Request from IP: ${clientIp}`);
@@ -181,14 +188,18 @@ router.get("/article-data", async (req, res) => {
         }));
 
         // Check if the client has already viewed this 
-        const [hasViewed] = await db.query("SELECT * FROM view_download_count WHERE  user_ip = ? AND article_id = ? AND type = 'viewed'", [clientIp, article.buffer])
-        if(!hasViewed || hasViewed.length === 0){
-        // Create New View entry 
-        await db.query("UPDATE journals SET `views_count` = views_count + 1  WHERE buffer = ?", [article.buffer])
-        await db.query("INSERT INTO view_download_count SET ?", [{user_ip:clientIp, article_id:article.buffer, type:"viewed"}])
-        LogAction("Created new view entry")
-        }else{
-        LogAction("Already Viewed this item")
+        const [hasViewed] = await connection.query(
+            "SELECT * FROM view_download_count WHERE user_ip = ? AND article_id = ? AND type = 'viewed'", 
+            [clientIp, article.buffer]
+        );
+
+        if (!hasViewed || hasViewed.length === 0) {
+            // Create New View entry 
+            await connection.query("UPDATE journals SET `views_count` = views_count + 1 WHERE buffer = ?", [article.buffer]);
+            await connection.query("INSERT INTO view_download_count SET ?", [{ user_ip: clientIp, article_id: article.buffer, type: "viewed" }]);
+            LogAction("Created new view entry");
+        } else {
+            LogAction("Already Viewed this item");
         }
 
         // Return successful response
@@ -198,7 +209,7 @@ router.get("/article-data", async (req, res) => {
         console.error("Error fetching article data:", error);
         
         // Handle specific database errors
-        if (error.code === 'ER_CON_COUNT_ERROR') {
+        if (error.code === 'ER_CON_COUNT_ERROR' || error.code === 'ER_USER_LIMIT_REACHED') {
             return res.status(500).json({ 
                 success: false, 
                 error: "Database connection error. Please try again later." 
@@ -217,6 +228,12 @@ router.get("/article-data", async (req, res) => {
             success: false, 
             error: error.message || "An unexpected error occurred while fetching article data" 
         });
+    } finally {
+        // 4. CRITICAL: Always release the connection back to the pool, 
+        // even if an error occurs or a 404 is returned.
+        if (connection) {
+            connection.release();
+        }
     }
 });
 

@@ -34,7 +34,7 @@
 const mysql = require("mysql2");
 require("dotenv").config();
 
-const connectionLimit = Number(process.env.DB_POOL_SIZE) || 20;
+const connectionLimit = Number(process.env.DB_POOL_SIZE) || 8;
 
 const dbConfig = {
     host: process.env.D_HOST,
